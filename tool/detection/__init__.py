@@ -1,0 +1,1 @@
+"""ShotLab detection utilities."""

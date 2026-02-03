@@ -10,6 +10,7 @@ const zoneTable = document.getElementById('zoneTable');
 const shotTable = document.getElementById('shotTable');
 const warningsEl = document.getElementById('warnings');
 const courtScrollHintEl = document.getElementById('courtScrollHint');
+const rimScrollHintEl = document.getElementById('rimScrollHint');
 const clipViewerEl = document.getElementById('clipViewer');
 const clipVideoEl = document.getElementById('clipVideo');
 const clipMetaEl = document.getElementById('clipMeta');
@@ -19,17 +20,23 @@ const courtCalibCanvas = document.getElementById('courtCalibCanvas');
 const courtConfirmBtn = document.getElementById('courtConfirm');
 const courtResetBtn = document.getElementById('courtReset');
 const courtDismissBtn = document.getElementById('courtDismiss');
-const rimCalibrationEl = document.getElementById('rimCalibration');
-const rimCalibImage = document.getElementById('rimCalibImage');
-const rimCalibCanvas = document.getElementById('rimCalibCanvas');
-const rimConfirmBtn = document.getElementById('rimConfirm');
-const rimDismissBtn = document.getElementById('rimDismiss');
+const netZoneCalibrationEl = document.getElementById('rimCalibration');
+const netZoneCalibImage = document.getElementById('rimCalibImage');
+const netZoneCalibCanvas = document.getElementById('rimCalibCanvas');
+const netZoneConfirmBtn = document.getElementById('rimConfirm');
+const netZoneDismissBtn = document.getElementById('rimDismiss');
+const netZoneHintEl = document.getElementById('rimCalibHint');
+const resetCalibrationBtn = document.getElementById('resetCalibrationBtn');
+const buildBadgeEl = document.getElementById('buildBadge');
+const collectTrainingDataEl = document.getElementById('collectTrainingData');
 let statusPoll = null;
 let selectedFile = null;
 let courtSelection = [];
 let courtCalibrationMeta = null;
-let rimSelection = null;
-let rimCalibrationMeta = null;
+let netZoneSelection = null;
+let netZoneCalibrationMeta = null;
+let calibrationState = null;
+let currentResults = null;
 
 const ZONE_LABELS = {
     restricted_area: 'Restricted Area',
@@ -47,6 +54,64 @@ const ZONE_LABELS = {
     unknown: 'Unknown'
 };
 
+const COURT_LANDMARKS = [
+    { key: 'basket', label: 'Basket Center', required: true },
+    { key: 'free_throw', label: 'Free Throw Line', required: true },
+    { key: 'left_wing', label: 'Left 3PT Wing', required: true },
+    { key: 'right_wing', label: 'Right 3PT Wing', required: true },
+    { key: 'baseline_left', label: 'Left Baseline Corner', required: true },
+    { key: 'baseline_right', label: 'Right Baseline Corner', required: true },
+    { key: 'top_of_key', label: 'Top of Key', required: false }
+];
+
+const LANDMARK_HELP = {
+    basket: {
+        title: 'Basket center',
+        desc: 'Click the middle of the hoop ring (center of the circle).',
+        tip: 'Not the net or the pole.'
+    },
+    free_throw: {
+        title: 'Free throw line center',
+        desc: 'Click the middle of the free throw line (15 ft from the hoop).',
+        tip: 'It is a straight line across the lane.'
+    },
+    left_wing: {
+        title: 'Left 3PT wing',
+        desc: 'Click the arc on the left side, around free throw line height.',
+        tip: 'This is NOT the corner.'
+    },
+    right_wing: {
+        title: 'Right 3PT wing',
+        desc: 'Click the arc on the right side, around free throw line height.',
+        tip: 'This is NOT the corner.'
+    },
+    baseline_left: {
+        title: 'Left baseline corner',
+        desc: 'Click the corner where the left sideline meets the baseline.',
+        tip: 'Near the corner three spot.'
+    },
+    baseline_right: {
+        title: 'Right baseline corner',
+        desc: 'Click the corner where the right sideline meets the baseline.',
+        tip: 'Near the corner three spot.'
+    },
+    top_of_key: {
+        title: 'Top of key',
+        desc: 'Click the top of the 3PT arc, straight above the hoop.',
+        tip: 'Optional, improves accuracy.'
+    }
+};
+
+const COURT_COLORS = {
+    basket: '#ff4d4d',
+    free_throw: '#4dff8f',
+    left_wing: '#4da3ff',
+    right_wing: '#ff7ad1',
+    baseline_left: '#a37dff',
+    baseline_right: '#ffb74d',
+    top_of_key: '#ffd54d'
+};
+
 videoInput.addEventListener('change', () => {
     if (videoInput.files && videoInput.files[0]) {
         selectedFile = videoInput.files[0];
@@ -54,11 +119,11 @@ videoInput.addEventListener('change', () => {
         analyzeBtn.disabled = false;
         courtSelection = [];
         courtCalibrationMeta = null;
-        rimSelection = null;
-        rimCalibrationMeta = null;
+        netZoneSelection = null;
+        netZoneCalibrationMeta = null;
         hideClipViewer();
         hideCourtCalibration();
-        hideRimCalibration();
+        hideNetZoneCalibration();
     } else {
         selectedFile = null;
         fileName.textContent = 'No file selected';
@@ -66,14 +131,55 @@ videoInput.addEventListener('change', () => {
     }
 });
 
+async function loadBuildBadge() {
+    if (!buildBadgeEl) return;
+    try {
+        const res = await fetch('/api/shotlab_build');
+        if (!res.ok) throw new Error('build request failed');
+        const data = await res.json();
+        if (data && data.build_id) {
+            buildBadgeEl.textContent = `build: ${data.build_id}`;
+        }
+    } catch (error) {
+        buildBadgeEl.textContent = 'build: unavailable';
+    }
+}
+
+loadBuildBadge();
+
 analyzeBtn.addEventListener('click', async () => {
     if (!selectedFile) return;
     runAnalysis();
 });
 
+if (resetCalibrationBtn) {
+    resetCalibrationBtn.addEventListener('click', async () => {
+        const confirmReset = window.confirm(
+            'Clear the saved basket calibration? You will be asked to mark it again on your next upload.'
+        );
+        if (!confirmReset) return;
+        try {
+            await fetch('/api/reset_calibration', { method: 'POST' });
+            setStatus('Calibration cleared (court + basket). You will be prompted to recalibrate on next upload.');
+        } catch (error) {
+            setStatus('Unable to clear calibration.');
+        }
+    });
+}
+
+
 function setStatus(message) {
     statusBox.textContent = message;
     statusBox.classList.remove('hidden');
+}
+
+function showProgress(message) {
+    setStatus(message);
+    statusBox.classList.add('loading');
+}
+
+function hideProgress() {
+    statusBox.classList.remove('loading');
 }
 
 function startStatusPoll() {
@@ -103,37 +209,509 @@ function stopStatusPoll() {
     }
 }
 
-async function runAnalysis(rimOverride = null) {
+function showCalibrationUI(frameBase64, type, autoCalibration) {
+    const existing = document.getElementById('calibration-modal');
+    if (existing) {
+        existing.remove();
+    }
+
+    const mode = type === 'court' ? 'court' : 'net_zone';
+    const autoNetZone = autoCalibration && autoCalibration.net_zone;
+    const autoCourtLandmarks = autoCalibration && autoCalibration.landmarks;
+    const autoConfidence = autoCalibration && typeof autoCalibration.confidence === 'number'
+        ? autoCalibration.confidence
+        : null;
+    const autoMarkup = (autoNetZone || autoCourtLandmarks)
+        ? `<div class="calibration-auto">Auto-detected ${mode === 'court' ? 'basket' : 'net zone'}${autoConfidence !== null ? ` (${Math.round(autoConfidence * 100)}% conf)` : ''}. Confirm or adjust.</div>`
+        : '';
+
+    const steps = [
+        'Top-left corner at rim height',
+        'Bottom-right corner at net bottom'
+    ];
+    const stepMarkup = steps.map((label, idx) => `
+        <div class="instruction-step ${idx === 0 ? 'active' : ''}" id="calib-step-${idx}">
+            <span class="step-number">${idx + 1}</span>
+            <p>${label}</p>
+        </div>
+    `).join('');
+
+    const landmarkMarkup = COURT_LANDMARKS.map((landmark) => `
+        <button class="landmark-select ${landmark.required ? 'required' : ''}" data-landmark="${landmark.key}">
+            <span>${landmark.label}</span>
+            ${landmark.required ? '<span class="required-pill">Required</span>' : '<span class="optional-pill">Optional</span>'}
+            <span class="landmark-check" data-check="${landmark.key}"></span>
+        </button>
+    `).join('');
+
+    const instructionsMarkup = mode === 'court'
+        ? `<div class="landmark-grid">${landmarkMarkup}</div><div class="landmark-status" id="landmark-status"></div>`
+        : `<div class="calibration-instructions">${stepMarkup}</div>`;
+
+    const modal = document.createElement('div');
+    modal.id = 'calibration-modal';
+    modal.className = 'calibration-modal';
+    modal.innerHTML = `
+        <div class="calibration-content">
+            <div class="calibration-header">
+                <h2>${mode === 'court' ? 'Quick setup — map the court' : 'Quick setup — mark the basket'}</h2>
+                <p class="calibration-subtitle">Pick each landmark on the image. Required: basket + free throw + both wings + one baseline corner.</p>
+            </div>
+            ${autoMarkup}
+            ${mode === 'court' ? `
+                <div class="calibration-help">
+                    <div class="help-card">
+                        <h3>What to click</h3>
+                        <ul class="help-list">
+                            <li><strong>Basket center:</strong> middle of the rim circle.</li>
+                            <li><strong>Free throw:</strong> middle of the free throw line.</li>
+                            <li><strong>Left/Right wing:</strong> arc on the side, around free throw height.</li>
+                            <li><strong>Baseline corner:</strong> court corner by the baseline (corner three spot).</li>
+                        </ul>
+                        <p class="help-note">Left/right are from the shooter facing the basket.</p>
+                    </div>
+                    <div class="help-card">
+                        <h3>Quick diagram</h3>
+                        <div class="court-mini">
+                            <svg viewBox="0 0 240 160" role="img" aria-label="Half court landmark guide">
+                                <rect x="10" y="10" width="220" height="140" rx="10" ry="10" fill="none" stroke="currentColor" stroke-width="2"/>
+                                <line x1="10" y1="90" x2="230" y2="90" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+                                <circle cx="120" cy="20" r="8" fill="none" stroke="currentColor" stroke-width="2"/>
+                                <circle cx="120" cy="52" r="18" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.6"/>
+                                <path d="M 40 90 A 80 80 0 0 1 200 90" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.6"/>
+                                <circle cx="120" cy="20" r="3" fill="currentColor"/>
+                                <circle cx="120" cy="90" r="3" fill="currentColor"/>
+                                <circle cx="65" cy="80" r="3" fill="currentColor"/>
+                                <circle cx="175" cy="80" r="3" fill="currentColor"/>
+                                <circle cx="25" cy="140" r="3" fill="currentColor"/>
+                                <circle cx="215" cy="140" r="3" fill="currentColor"/>
+                                <text x="130" y="18" font-size="10" fill="currentColor">B</text>
+                                <text x="130" y="92" font-size="10" fill="currentColor">FT</text>
+                                <text x="50" y="78" font-size="9" fill="currentColor">LW</text>
+                                <text x="185" y="78" font-size="9" fill="currentColor">RW</text>
+                                <text x="12" y="154" font-size="9" fill="currentColor">BL</text>
+                                <text x="200" y="154" font-size="9" fill="currentColor">BR</text>
+                            </svg>
+                        </div>
+                    </div>
+                </div>
+                ${instructionsMarkup}
+                <div class="landmark-hint" id="landmark-hint">Select a landmark to see a quick tip.</div>
+            ` : instructionsMarkup}
+            <div class="canvas-container">
+                <canvas id="calibration-canvas"></canvas>
+                <div class="helper-overlay" id="calibration-overlay">
+                    <div class="crosshair"></div>
+                </div>
+            </div>
+            <div class="calibration-actions">
+                <button class="btn-secondary" id="calibration-reset">${mode === 'court' ? 'Reset Landmarks' : 'Start Over'}</button>
+                <button class="btn-primary" id="calibration-use" disabled>Use This Setting</button>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+
+    const canvas = modal.querySelector('#calibration-canvas');
+    const ctx = canvas.getContext('2d');
+    const useBtn = modal.querySelector('#calibration-use');
+    const resetBtn = modal.querySelector('#calibration-reset');
+    if (autoNetZone && resetBtn) {
+        resetBtn.textContent = 'Adjust manually';
+    }
+
+    const img = new Image();
+    img.onload = () => {
+        const maxWidth = 900;
+        const scale = Math.min(1, maxWidth / img.width);
+        canvas.width = img.width * scale;
+        canvas.height = img.height * scale;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        calibrationState = {
+            modal,
+            canvas,
+            ctx,
+            img,
+            points: [],
+            landmarks: {},
+            activeLandmark: null,
+            scale,
+            mode,
+            source: autoNetZone || autoCourtLandmarks ? 'auto' : 'manual',
+            autoSuggested: Boolean(autoNetZone || autoCourtLandmarks),
+            autoCalibration
+        };
+        canvas.addEventListener('click', handleCalibrationClick);
+        canvas.addEventListener('mousemove', handleCalibrationHover);
+
+        if (mode === 'net_zone' && autoNetZone) {
+            const x1 = autoNetZone.x1_norm * canvas.width;
+            const y1 = autoNetZone.y1_norm * canvas.height;
+            const x2 = autoNetZone.x2_norm * canvas.width;
+            const y2 = autoNetZone.y2_norm * canvas.height;
+            calibrationState.points = [
+                { x: x1, y: y1 },
+                { x: x2, y: y2 }
+            ];
+            redrawCalibrationCanvas();
+            updateCalibrationSteps();
+        }
+
+        if (mode === 'court' && autoCourtLandmarks && autoCourtLandmarks.basket) {
+            const basket = autoCourtLandmarks.basket;
+            calibrationState.landmarks.basket = {
+                x: basket.x_norm * canvas.width,
+                y: basket.y_norm * canvas.height
+            };
+            updateCalibrationSteps();
+            redrawCalibrationCanvas();
+        }
+    };
+    if (frameBase64 && frameBase64.startsWith('data:')) {
+        img.src = frameBase64;
+    } else {
+        img.src = `data:image/jpeg;base64,${frameBase64}`;
+    }
+
+    if (mode === 'court') {
+        const buttons = modal.querySelectorAll('.landmark-select');
+        buttons.forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const key = btn.dataset.landmark;
+                calibrationState.activeLandmark = key;
+                calibrationState.source = 'manual';
+                buttons.forEach((b) => b.classList.remove('active'));
+                btn.classList.add('active');
+                const hint = modal.querySelector('#landmark-hint');
+                if (hint && LANDMARK_HELP[key]) {
+                    hint.innerHTML = `<strong>${LANDMARK_HELP[key].title}:</strong> ${LANDMARK_HELP[key].desc} <span>${LANDMARK_HELP[key].tip}</span>`;
+                }
+            });
+        });
+    }
+
+    resetBtn.addEventListener('click', resetCalibrationUI);
+    useBtn.addEventListener('click', submitCalibration);
+}
+
+function handleCalibrationHover(event) {
+    if (!calibrationState) return;
+    const overlay = calibrationState.modal.querySelector('#calibration-overlay');
+    if (!overlay) return;
+    const rect = calibrationState.canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    overlay.style.left = `${x}px`;
+    overlay.style.top = `${y}px`;
+}
+
+function handleCalibrationClick(event) {
+    if (!calibrationState) return;
+    const rect = calibrationState.canvas.getBoundingClientRect();
+    const x = (event.clientX - rect.left) * (calibrationState.canvas.width / rect.width);
+    const y = (event.clientY - rect.top) * (calibrationState.canvas.height / rect.height);
+
+    if (calibrationState.mode === 'court') {
+        if (!calibrationState.activeLandmark) {
+            alert('Select a landmark button first.');
+            return;
+        }
+        calibrationState.landmarks[calibrationState.activeLandmark] = { x, y };
+        calibrationState.activeLandmark = null;
+        const buttons = calibrationState.modal.querySelectorAll('.landmark-select');
+        buttons.forEach((btn) => btn.classList.remove('active'));
+        redrawCalibrationCanvas();
+        updateCalibrationSteps();
+        return;
+    }
+
+    const maxPoints = 2;
+    if (calibrationState.points.length >= maxPoints) return;
+    calibrationState.points.push({ x, y });
+    redrawCalibrationCanvas();
+    updateCalibrationSteps();
+}
+
+function redrawCalibrationCanvas() {
+    if (!calibrationState) return;
+    const { ctx, canvas, img, points, mode, landmarks } = calibrationState;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(111, 255, 143, 0.95)';
+    ctx.fillStyle = 'rgba(111, 255, 143, 0.9)';
+
+    if (mode === 'court') {
+        Object.entries(landmarks || {}).forEach(([name, pos]) => {
+            const color = COURT_COLORS[name] || '#6fff8f';
+            ctx.strokeStyle = color;
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, 8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = '#101010';
+            ctx.font = 'bold 12px Space Grotesk, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(name.replace('_', ' ').toUpperCase(), pos.x, pos.y - 14);
+            ctx.fillStyle = color;
+        });
+        return;
+    }
+
+    if (mode === 'net_zone') {
+        if (points[0]) {
+            ctx.beginPath();
+            ctx.arc(points[0].x, points[0].y, 7, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.font = 'bold 14px Space Grotesk, sans-serif';
+            ctx.fillText('RIM', points[0].x + 12, points[0].y - 8);
+        }
+        if (points.length >= 2) {
+            const p1 = points[0];
+            const p2 = points[1];
+            const left = Math.min(p1.x, p2.x);
+            const top = Math.min(p1.y, p2.y);
+            const width = Math.abs(p2.x - p1.x);
+            const height = Math.abs(p2.y - p1.y);
+            ctx.strokeRect(left, top, width, height);
+            ctx.fillStyle = 'rgba(111, 255, 143, 0.12)';
+            ctx.fillRect(left, top, width, height);
+            ctx.fillStyle = 'rgba(111, 255, 143, 0.9)';
+            ctx.fillText('NET', left + width - 36, top + height + 18);
+        }
+        return;
+    }
+
+    if (mode === 'court') {
+        if (points.length >= 2) {
+            ctx.beginPath();
+            points.forEach((pt, idx) => {
+                if (idx === 0) {
+                    ctx.moveTo(pt.x, pt.y);
+                } else {
+                    ctx.lineTo(pt.x, pt.y);
+                }
+            });
+            ctx.stroke();
+        }
+        points.forEach((pt, idx) => {
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#101010';
+            ctx.font = 'bold 12px Space Grotesk, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(String(idx + 1), pt.x, pt.y + 0.5);
+            ctx.fillStyle = 'rgba(111, 255, 143, 0.9)';
+        });
+    }
+}
+
+function updateCalibrationSteps() {
+    if (!calibrationState) return;
+    if (calibrationState.mode === 'court') {
+        const buttons = calibrationState.modal.querySelectorAll('.landmark-select');
+        buttons.forEach((btn) => {
+            const key = btn.dataset.landmark;
+            const check = calibrationState.modal.querySelector(`[data-check=\"${key}\"]`);
+            if (calibrationState.landmarks[key]) {
+                btn.classList.add('selected');
+                if (check) check.textContent = '✓';
+            } else {
+                btn.classList.remove('selected');
+                if (check) check.textContent = '';
+            }
+        });
+        const statusEl = calibrationState.modal.querySelector('#landmark-status');
+        const ready = isCourtReady(calibrationState.landmarks);
+        if (statusEl) {
+            const count = Object.keys(calibrationState.landmarks || {}).length;
+            statusEl.textContent = ready
+                ? `Ready: ${count} landmark(s) selected.`
+                : `Need basket, free throw, both wings, and one baseline corner (${count} selected).`;
+            statusEl.classList.toggle('ready', ready);
+        }
+        const useBtn = calibrationState.modal.querySelector('#calibration-use');
+        if (useBtn) {
+            useBtn.disabled = !ready;
+            useBtn.classList.toggle('pulse', ready);
+        }
+        return;
+    }
+
+    const steps = calibrationState.modal.querySelectorAll('.instruction-step');
+    steps.forEach((step, idx) => {
+        step.classList.remove('active', 'complete');
+        if (idx < calibrationState.points.length) {
+            step.classList.add('complete');
+        } else if (idx === calibrationState.points.length) {
+            step.classList.add('active');
+        }
+    });
+    const useBtn = calibrationState.modal.querySelector('#calibration-use');
+    const maxPoints = 2;
+    if (useBtn) {
+        useBtn.disabled = calibrationState.points.length < maxPoints;
+        useBtn.classList.toggle('pulse', calibrationState.points.length >= maxPoints);
+    }
+}
+
+function isCourtReady(landmarks) {
+    if (!landmarks) return false;
+    if (!landmarks.basket || !landmarks.free_throw) return false;
+    if (!landmarks.left_wing || !landmarks.right_wing) return false;
+    if (!landmarks.baseline_left && !landmarks.baseline_right) return false;
+    return Object.keys(landmarks).length >= 5;
+}
+
+function resetCalibrationUI() {
+    if (!calibrationState) return;
+    const { ctx, canvas, img } = calibrationState;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    calibrationState.points = [];
+    calibrationState.landmarks = {};
+    calibrationState.source = 'manual';
+    if (calibrationState.mode === 'court' && calibrationState.autoCalibration?.landmarks?.basket) {
+        const basket = calibrationState.autoCalibration.landmarks.basket;
+        calibrationState.landmarks.basket = {
+            x: basket.x_norm * canvas.width,
+            y: basket.y_norm * canvas.height
+        };
+        calibrationState.source = 'auto';
+    }
+    redrawCalibrationCanvas();
+    updateCalibrationSteps();
+}
+
+async function submitCalibration() {
+    if (!calibrationState) return;
+    if (calibrationState.mode === 'net_zone' && calibrationState.points.length < 2) return;
+    const canvas = calibrationState.canvas;
+    if (calibrationState.mode === 'court') {
+        if (!isCourtReady(calibrationState.landmarks)) return;
+    } else {
+        const maxPoints = 2;
+        if (calibrationState.points.length < maxPoints) return;
+    }
+
+    showProgress('Saving calibration...');
+    try {
+        let response;
+        if (calibrationState.mode === 'court') {
+            const landmarks = {};
+            Object.entries(calibrationState.landmarks).forEach(([key, pt]) => {
+                landmarks[key] = {
+                    x_norm: pt.x / canvas.width,
+                    y_norm: pt.y / canvas.height
+                };
+            });
+            response = await fetch('/api/save_court_calibration', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    landmarks,
+                    source: calibrationState.source,
+                    auto_landmarks: calibrationState.autoCalibration?.landmarks || null
+                })
+            });
+        } else {
+            const [p1, p2] = calibrationState.points;
+            const x1 = Math.min(p1.x, p2.x);
+            const y1 = Math.min(p1.y, p2.y);
+            const x2 = Math.max(p1.x, p2.x);
+            const y2 = Math.max(p1.y, p2.y);
+            const netZone = {
+                x1_norm: x1 / canvas.width,
+                y1_norm: y1 / canvas.height,
+                x2_norm: x2 / canvas.width,
+                y2_norm: y2 / canvas.height
+            };
+            response = await fetch('/api/save_calibration', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    ...netZone,
+                    source: calibrationState.source,
+                    auto_confidence: calibrationState.autoCalibration?.confidence ?? null,
+                    auto_net_zone: calibrationState.autoCalibration?.net_zone ?? null
+                })
+            });
+        }
+        const data = await response.json();
+        if (!data.success) {
+            throw new Error(data.error || 'Calibration failed');
+        }
+        if (calibrationState.modal) {
+            calibrationState.modal.remove();
+        }
+        calibrationState = null;
+        showProgress('Processing with saved calibration...');
+        runAnalysis();
+    } catch (error) {
+        hideProgress();
+        setStatus(`Calibration failed: ${error.message}`);
+    }
+}
+
+async function runAnalysis() {
     if (!selectedFile) return;
     setStatus('Uploading and analyzing... This can take a minute.');
+    showProgress('Analyzing your shots...');
     analyzeBtn.disabled = true;
     courtConfirmBtn.disabled = true;
-    rimConfirmBtn.disabled = true;
+    netZoneConfirmBtn.disabled = true;
     hideClipViewer();
     startStatusPoll();
 
     const formData = new FormData();
     formData.append('video', selectedFile);
-    const courtOverride = courtSelection.length === 4 ? courtSelection : null;
-    if (courtOverride) {
-        formData.append('court_points', JSON.stringify(courtOverride));
-    }
-    if (rimOverride && rimOverride.x_norm !== undefined && rimOverride.y_norm !== undefined) {
-        formData.append('rim_x_norm', String(rimOverride.x_norm));
-        formData.append('rim_y_norm', String(rimOverride.y_norm));
-        formData.append('rim_r_norm', String(rimOverride.r_norm ?? 0.03));
-    } else if (rimSelection && rimSelection.x_norm !== undefined) {
-        formData.append('rim_x_norm', String(rimSelection.x_norm));
-        formData.append('rim_y_norm', String(rimSelection.y_norm));
-        formData.append('rim_r_norm', String(rimSelection.r_norm ?? 0.03));
-    }
+    const allowTraining = collectTrainingDataEl ? collectTrainingDataEl.checked : true;
+    formData.append('collect_training_data', allowTraining ? 'true' : 'false');
 
     try {
-        const response = await fetch('/api/process_shotlab_session', {
+        const response = await fetch('/api/process_shotlab_v4', {
             method: 'POST',
             body: formData
         });
         const data = await response.json();
+        if (data.needs_calibration) {
+            stopStatusPoll();
+            hideProgress();
+            analyzeBtn.disabled = false;
+            showCalibrationUI(
+                data.calibration_frame || data.calibrationFrame || data.frame || '',
+                data.calibration_type || 'net_zone',
+                data.auto_calibration || null
+            );
+            if (data.message) {
+                setStatus(data.message);
+            } else {
+                setStatus('Quick setup needed — mark the basket once to continue.');
+            }
+            return;
+        }
+        if (data.calibration && (data.calibration.court_required || data.calibration.net_zone_required)) {
+            stopStatusPoll();
+            hideProgress();
+            analyzeBtn.disabled = false;
+            const needsCourt = data.calibration.court_required;
+            const calibrationType = needsCourt ? 'court' : 'net_zone';
+            const courtFrame = data.calibration.court ? data.calibration.court.court_frame : null;
+            const netZoneFrame = data.calibration.net_zone ? (data.calibration.net_zone.net_zone_frame || data.calibration.net_zone.rim_frame) : null;
+            showCalibrationUI(
+                needsCourt ? (courtFrame || data.calibration_frame || '') : (netZoneFrame || data.calibration_frame || ''),
+                calibrationType,
+                data.auto_calibration || null
+            );
+            setStatus(data.message || 'Quick setup needed — mark the basket once to continue.');
+            return;
+        }
         if (!data.success) {
             throw new Error(data.error || 'Analysis failed');
         }
@@ -143,13 +721,15 @@ async function runAnalysis(rimOverride = null) {
         setStatus(`Error: ${error.message}`);
     } finally {
         stopStatusPoll();
+        hideProgress();
         analyzeBtn.disabled = false;
         courtConfirmBtn.disabled = courtSelection.length !== 4;
-        rimConfirmBtn.disabled = rimSelection === null;
+        netZoneConfirmBtn.disabled = !isNetZoneReady();
     }
 }
 
 function renderResults(data) {
+    currentResults = data;
     results.classList.remove('hidden');
 
     const totalAttempts = data.total_attempts || 0;
@@ -161,8 +741,6 @@ function renderResults(data) {
     totalPctEl.textContent = `${pct.toFixed(1)}%`;
 
     renderHeatmap(data.zone_stats || {});
-    handleCourtCalibration(data);
-    handleRimCalibration(data);
 
     zoneTable.innerHTML = '';
     const zones = Object.entries(data.zone_stats || {}).sort((a, b) => b[1].attempts - a[1].attempts);
@@ -213,11 +791,13 @@ function renderResults(data) {
             const shotMeta = `${zoneLabel} • ${result}`;
 
             shotTable.insertAdjacentHTML('beforeend', `
-                <tr class="shot-row" ${clipUrlAttr} ${clipStartAttr} ${clipEndAttr} ${videoUrlAttr} data-shot-meta="${shotMeta}">
+                <tr class="shot-row" ${clipUrlAttr} ${clipStartAttr} ${clipEndAttr} ${videoUrlAttr}
+                    data-shot-meta="${shotMeta}" data-shot-index="${shot.shot_number - 1}">
                     <td>${shot.shot_number}</td>
                     <td>${zoneLabel}</td>
                     <td><span class="badge ${badgeClass}">${result}</span></td>
                     <td>${score}</td>
+                    <td><button class="btn-remove" data-shot-index="${shot.shot_number - 1}">Remove</button></td>
                 </tr>
             `);
         });
@@ -233,6 +813,17 @@ function renderResults(data) {
                 const meta = row.getAttribute('data-shot-meta') || 'Shot replay';
                 if (clipUrl || videoUrl) {
                     showClipViewer({ clipUrl, videoUrl, clipStart, clipEnd }, meta);
+                }
+            });
+        });
+
+        const removeButtons = shotTable.querySelectorAll('.btn-remove');
+        removeButtons.forEach((btn) => {
+            btn.addEventListener('click', (event) => {
+                event.stopPropagation();
+                const index = Number(btn.getAttribute('data-shot-index'));
+                if (Number.isFinite(index)) {
+                    removeShotAt(index);
                 }
             });
         });
@@ -253,6 +844,7 @@ function renderResults(data) {
         const ball = data.debug.ball || {};
         const court = data.debug.court || {};
         const rim = data.debug.rim || {};
+        const netZone = data.debug.net_zone || {};
         const shotDet = (pose.shot_detection || {});
 
         if (shots.shot_attempts !== undefined) {
@@ -278,6 +870,12 @@ function renderResults(data) {
             const allowFollow = shotDet.allow_follow_only ? 1 : 0;
             parts.push(`shotDet(follow=${shotDet.follow_entries}, seg=${seg}, vel=${vel}, followOnly=${shotDet.follow_only_used || 0}, allowFollow=${allowFollow}, replaced=${repl})`);
         }
+        if (shotDet.mode) {
+            parts.push(`mode=${shotDet.mode}`);
+        }
+        if (shotDet.shots_detected !== undefined) {
+            parts.push(`shots=${shotDet.shots_detected}`);
+        }
         if (shotDet.ball_filter) {
             const kept = shotDet.ball_filter.kept ?? 0;
             const dropped = shotDet.ball_filter.dropped ?? 0;
@@ -294,13 +892,17 @@ function renderResults(data) {
         if (court.court_transform_available === false) {
             parts.push('court_transform=missing');
         }
-        if (rim.available === false) {
+        if (netZone.available === false) {
+            parts.push('net_zone=missing');
+        } else if (rim.available === false) {
             parts.push('rim=missing');
         }
         if (data.calibration && data.calibration.court_required) {
             parts.push('court=needs_clicks');
         }
-        if (data.calibration && data.calibration.rim_required) {
+        if (data.calibration && data.calibration.net_zone_required) {
+            parts.push('net_zone=needs_box');
+        } else if (data.calibration && data.calibration.rim_required) {
             parts.push('rim=needs_click');
         }
 
@@ -312,6 +914,59 @@ function renderResults(data) {
     }
 }
 
+function buildZoneStatsFromShots(shots, baseZoneStats = {}) {
+    const stats = {};
+    shots.forEach((shot) => {
+        const zone = shot.zone || 'unknown';
+        if (!stats[zone]) {
+            stats[zone] = {
+                attempts: 0,
+                makes: 0,
+                score_total: 0,
+                score_count: 0,
+                benchmark: baseZoneStats[zone]?.benchmark ?? null,
+                benchmark_std: baseZoneStats[zone]?.benchmark_std ?? null
+            };
+        }
+        stats[zone].attempts += 1;
+        if (shot.outcome === 'make') {
+            stats[zone].makes += 1;
+        }
+        if (shot.shotsync_score !== null && shot.shotsync_score !== undefined) {
+            stats[zone].score_total += shot.shotsync_score;
+            stats[zone].score_count += 1;
+        }
+    });
+
+    const finalStats = {};
+    Object.entries(stats).forEach(([zone, entry]) => {
+        const attempts = entry.attempts;
+        const makes = entry.makes;
+        finalStats[zone] = {
+            attempts,
+            makes,
+            percentage: attempts > 0 ? (makes / attempts) * 100.0 : 0.0,
+            shotsync_score: entry.score_count > 0 ? entry.score_total / entry.score_count : null,
+            benchmark: entry.benchmark,
+            benchmark_std: entry.benchmark_std
+        };
+    });
+    return finalStats;
+}
+
+function removeShotAt(index) {
+    if (!currentResults || !Array.isArray(currentResults.shots)) return;
+    if (index < 0 || index >= currentResults.shots.length) return;
+    currentResults.shots.splice(index, 1);
+    currentResults.shots.forEach((shot, idx) => {
+        shot.shot_number = idx + 1;
+    });
+    currentResults.total_attempts = currentResults.shots.length;
+    currentResults.total_makes = currentResults.shots.filter((shot) => shot.outcome === 'make').length;
+    currentResults.zone_stats = buildZoneStatsFromShots(currentResults.shots, currentResults.zone_stats || {});
+    renderResults(currentResults);
+}
+
 function showClipViewer({ clipUrl, videoUrl, clipStart, clipEnd }, metaText) {
     clipViewerEl.classList.remove('hidden');
     clipMetaEl.textContent = `${metaText} — loading clip...`;
@@ -320,16 +975,16 @@ function showClipViewer({ clipUrl, videoUrl, clipStart, clipEnd }, metaText) {
     clipVideoEl.onloadedmetadata = null;
     clipVideoEl.ontimeupdate = null;
 
-    let triedFallback = false;
+    let fallbackStage = 0;
     clipVideoEl.onerror = () => {
-        if (!triedFallback && clipUrl && clipVideoEl.src !== clipUrl) {
-            triedFallback = true;
-            clipMetaEl.textContent = `${metaText} — loading clip...`;
-            clipVideoEl.src = clipUrl;
+        if (videoUrl && fallbackStage === 0) {
+            fallbackStage = 1;
+            clipMetaEl.textContent = `${metaText} — loading full video segment...`;
+            clipVideoEl.src = videoUrl;
             clipVideoEl.load();
             return;
         }
-        clipMetaEl.textContent = `${metaText} — clip is still generating. Try again in a moment.`;
+        clipMetaEl.textContent = `${metaText} — clip still generating. Try again in a moment.`;
     };
     clipVideoEl.onloadeddata = () => {
         clipMetaEl.textContent = metaText;
@@ -377,18 +1032,7 @@ function handleCourtCalibration(data) {
         }
         return;
     }
-    if (courtScrollHintEl) {
-        courtScrollHintEl.classList.remove('hidden');
-    }
-    courtCalibrationMeta = courtCal;
-    courtSelection = [];
-    courtConfirmBtn.disabled = true;
-    courtCalibImage.src = `data:image/jpeg;base64,${courtCal.court_frame}`;
-    courtCalibImage.onload = () => {
-        syncCanvasToImage(courtCalibImage, courtCalibCanvas);
-        drawCourtMarkers();
-    };
-    courtCalibrationEl.classList.remove('hidden');
+    showCalibrationUI(courtCal.court_frame, 'court', data.auto_calibration || null);
 }
 
 function hideCourtCalibration() {
@@ -433,69 +1077,142 @@ function drawCourtMarkers() {
     });
 }
 
-function handleRimCalibration(data) {
+function handleNetZoneCalibration(data) {
     const calibration = data.calibration || {};
-    const rimCal = calibration.rim;
-    const needsRim = Boolean(calibration.rim_required && rimCal && rimCal.rim_frame);
-    if (!needsRim) {
-        hideRimCalibration();
+    const netZoneCal = calibration.net_zone || calibration.rim || {};
+    const fallbackFrame = calibration.court && calibration.court.court_frame ? calibration.court.court_frame : null;
+    const netZoneFrame = netZoneCal.net_zone_frame || netZoneCal.rim_frame || fallbackFrame;
+    const netZoneMissing = data.analysis_skipped === 'net_zone_missing' ||
+        data.analysis_skipped === 'rim_missing' ||
+        (data.debug && data.debug.net_zone && data.debug.net_zone.available === false);
+    const needsNetZone = Boolean((calibration.net_zone_required || netZoneMissing) && netZoneFrame);
+    if (!needsNetZone) {
+        hideNetZoneCalibration();
+        if (rimScrollHintEl) {
+            rimScrollHintEl.classList.add('hidden');
+        }
         return;
     }
-    rimCalibrationMeta = rimCal;
-    rimSelection = null;
-    rimConfirmBtn.disabled = true;
-    rimCalibImage.src = `data:image/jpeg;base64,${rimCal.rim_frame}`;
-    rimCalibImage.onload = () => {
-        syncCanvasToImage(rimCalibImage, rimCalibCanvas);
-        drawRimMarker();
+    if (rimScrollHintEl) {
+        rimScrollHintEl.classList.remove('hidden');
+    }
+    netZoneCalibrationMeta = {
+        ...netZoneCal,
+        net_zone_frame: netZoneFrame,
+        width: netZoneCal.width || (calibration.court ? calibration.court.width : undefined),
+        height: netZoneCal.height || (calibration.court ? calibration.court.height : undefined)
     };
-    rimCalibrationEl.classList.remove('hidden');
+    netZoneSelection = {
+        step: 1,
+        topLeft: null,
+        bottomRight: null
+    };
+    netZoneConfirmBtn.disabled = true;
+    setNetZoneHint('Click the TOP-LEFT corner at rim height (left edge of the net).');
+    netZoneCalibImage.src = `data:image/jpeg;base64,${netZoneFrame}`;
+    netZoneCalibImage.onload = () => {
+        syncCanvasToImage(netZoneCalibImage, netZoneCalibCanvas);
+        drawNetZoneMarker();
+    };
+    netZoneCalibrationEl.classList.remove('hidden');
 }
 
-function hideRimCalibration() {
-    rimCalibrationEl.classList.add('hidden');
-    rimCalibImage.removeAttribute('src');
-    const ctx = rimCalibCanvas.getContext('2d');
-    ctx.clearRect(0, 0, rimCalibCanvas.width || 1, rimCalibCanvas.height || 1);
+function hideNetZoneCalibration() {
+    netZoneCalibrationEl.classList.add('hidden');
+    netZoneCalibImage.removeAttribute('src');
+    const ctx = netZoneCalibCanvas.getContext('2d');
+    ctx.clearRect(0, 0, netZoneCalibCanvas.width || 1, netZoneCalibCanvas.height || 1);
 }
 
-function drawRimMarker() {
-    const ctx = rimCalibCanvas.getContext('2d');
-    ctx.clearRect(0, 0, rimCalibCanvas.width, rimCalibCanvas.height);
-    if (!rimSelection) return;
-    const x = rimSelection.x_norm * rimCalibCanvas.width;
-    const y = rimSelection.y_norm * rimCalibCanvas.height;
-    const r = (rimSelection.r_norm || 0.03) * Math.min(rimCalibCanvas.width, rimCalibCanvas.height);
+function setNetZoneHint(message) {
+    if (netZoneHintEl) {
+        netZoneHintEl.textContent = message;
+    }
+}
+
+function isNetZoneReady() {
+    return Boolean(netZoneSelection && netZoneSelection.x1_norm !== undefined);
+}
+
+function drawNetZoneMarker() {
+    const ctx = netZoneCalibCanvas.getContext('2d');
+    ctx.clearRect(0, 0, netZoneCalibCanvas.width, netZoneCalibCanvas.height);
+    if (!netZoneSelection || !netZoneSelection.topLeft) return;
+
+    const tlx = netZoneSelection.topLeft.x_norm * netZoneCalibCanvas.width;
+    const tly = netZoneSelection.topLeft.y_norm * netZoneCalibCanvas.height;
+    ctx.fillStyle = '#ff6b3d';
     ctx.strokeStyle = '#ff6b3d';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.arc(x, y, Math.max(8, r), 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.arc(tlx, tly, 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (!netZoneSelection.bottomRight) return;
+    const brx = netZoneSelection.bottomRight.x_norm * netZoneCalibCanvas.width;
+    const bry = netZoneSelection.bottomRight.y_norm * netZoneCalibCanvas.height;
+    const x1 = Math.min(tlx, brx);
+    const y1 = Math.min(tly, bry);
+    const x2 = Math.max(tlx, brx);
+    const y2 = Math.max(tly, bry);
+    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+
+    ctx.fillStyle = '#ff6b3d';
+    ctx.font = '14px Space Grotesk, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('RIM', x1 + 6, y1 - 6);
+    ctx.textBaseline = 'top';
+    ctx.textAlign = 'right';
+    ctx.fillText('NET', x2 - 6, y2 + 6);
 }
 
-rimCalibCanvas.addEventListener('click', (event) => {
-    if (!rimCalibrationMeta) return;
-    const rect = rimCalibCanvas.getBoundingClientRect();
+netZoneCalibCanvas.addEventListener('click', (event) => {
+    if (!netZoneCalibrationMeta) return;
+    const rect = netZoneCalibCanvas.getBoundingClientRect();
     const x = Math.min(Math.max(0, event.clientX - rect.left), rect.width);
     const y = Math.min(Math.max(0, event.clientY - rect.top), rect.height);
-    rimSelection = {
+    const point = {
         x_norm: rect.width > 0 ? x / rect.width : 0.5,
-        y_norm: rect.height > 0 ? y / rect.height : 0.5,
-        r_norm: 0.035
+        y_norm: rect.height > 0 ? y / rect.height : 0.5
     };
-    drawRimMarker();
-    rimConfirmBtn.disabled = false;
+
+    if (!netZoneSelection || netZoneSelection.step >= 3) {
+        netZoneSelection = { step: 1, topLeft: null, bottomRight: null };
+    }
+
+    if (netZoneSelection.step === 1) {
+        netZoneSelection.topLeft = point;
+        netZoneSelection.bottomRight = null;
+        netZoneSelection.step = 2;
+        setNetZoneHint('Now click the BOTTOM-RIGHT corner at net bottom (right edge).');
+    } else if (netZoneSelection.step === 2) {
+        netZoneSelection.bottomRight = point;
+        const x1 = Math.min(netZoneSelection.topLeft.x_norm, point.x_norm);
+        const y1 = Math.min(netZoneSelection.topLeft.y_norm, point.y_norm);
+        const x2 = Math.max(netZoneSelection.topLeft.x_norm, point.x_norm);
+        const y2 = Math.max(netZoneSelection.topLeft.y_norm, point.y_norm);
+        netZoneSelection.x1_norm = x1;
+        netZoneSelection.y1_norm = y1;
+        netZoneSelection.x2_norm = x2;
+        netZoneSelection.y2_norm = y2;
+        netZoneSelection.step = 3;
+        setNetZoneHint('Net zone marked. Click "Re-run with Net Zone" to continue.');
+        netZoneConfirmBtn.disabled = false;
+    }
+
+    drawNetZoneMarker();
 });
 
-rimConfirmBtn.addEventListener('click', () => {
-    if (!rimSelection) return;
-    runAnalysis(rimSelection);
+netZoneConfirmBtn.addEventListener('click', () => {
+    if (!isNetZoneReady()) return;
+    runAnalysis(netZoneSelection);
 });
 
-rimDismissBtn.addEventListener('click', () => {
-    rimSelection = null;
-    rimConfirmBtn.disabled = true;
-    hideRimCalibration();
+netZoneDismissBtn.addEventListener('click', () => {
+    netZoneSelection = null;
+    netZoneConfirmBtn.disabled = true;
+    hideNetZoneCalibration();
 });
 
 courtCalibCanvas.addEventListener('click', (event) => {
@@ -538,9 +1255,9 @@ window.addEventListener('resize', () => {
         syncCanvasToImage(courtCalibImage, courtCalibCanvas);
         drawCourtMarkers();
     }
-    if (!rimCalibrationEl.classList.contains('hidden')) {
-        syncCanvasToImage(rimCalibImage, rimCalibCanvas);
-        drawRimMarker();
+    if (!netZoneCalibrationEl.classList.contains('hidden')) {
+        syncCanvasToImage(netZoneCalibImage, netZoneCalibCanvas);
+        drawNetZoneMarker();
     }
 });
 

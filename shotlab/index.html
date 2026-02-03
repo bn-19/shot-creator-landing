@@ -15,6 +15,7 @@
             <div class="hero-top">
                 <a class="back-link" href="/">← Back to Home</a>
                 <span class="pill">Local ShotLab</span>
+                <span id="buildBadge" class="pill muted">build: —</span>
             </div>
             <h1>ShotLab Session Analyzer</h1>
             <p>Upload a shooting session to detect jump shots, makes, and on-court zones. Each zone returns a ShotSync score against a placeholder benchmark and completion percentage.</p>
@@ -32,9 +33,16 @@
                 </label>
                 <div id="fileName" class="file-name">No file selected</div>
                 <button id="analyzeBtn" class="cta" disabled>Analyze Session</button>
+                <button id="resetCalibrationBtn" class="ghost">Reset Calibration</button>
             </div>
+            <label class="data-optout">
+                <input id="collectTrainingData" type="checkbox" checked />
+                Allow anonymized training data collection
+            </label>
+            <p class="privacy-note">We sample frames for model training. Faces are blurred when this is enabled.</p>
             <div id="status" class="status hidden"></div>
             <div id="courtScrollHint" class="status hint hidden">Court not detected — scroll down to map it.</div>
+            <div id="rimScrollHint" class="status hint hidden">Net zone missing — scroll down to draw the scoring box.</div>
         </section>
 
         <section id="results" class="results hidden">
@@ -124,6 +132,7 @@
                                     <th>Zone</th>
                                     <th>Result</th>
                                     <th>ShotSync Score</th>
+                                    <th>Actions</th>
                                 </tr>
                             </thead>
                             <tbody id="shotTable"></tbody>
@@ -166,14 +175,19 @@
 
             <div id="rimCalibration" class="calibration hidden">
                 <div class="calibration-card">
-                    <div class="calibration-title">Help Locate the Rim</div>
-                    <p class="calibration-copy">Click the exact center of the rim (orange ring). Avoid the backboard and net. This improves make/miss accuracy.</p>
+                    <div class="calibration-title">Help Mark the Net Zone</div>
+                    <p class="calibration-copy">Draw a box covering the scoring area: top edge at rim height, bottom edge at the net bottom, and sides slightly wider than the rim.</p>
+                    <ol class="calibration-steps">
+                        <li><strong>1:</strong> click the top-left corner (rim height, left edge)</li>
+                        <li><strong>2:</strong> click the bottom-right corner (net bottom, right edge)</li>
+                    </ol>
+                    <p id="rimCalibHint" class="calibration-hint">Click the TOP-LEFT corner to begin.</p>
                     <div class="calibration-stage">
-                        <img id="rimCalibImage" alt="Rim calibration frame" />
+                        <img id="rimCalibImage" alt="Net zone calibration frame" />
                         <canvas id="rimCalibCanvas"></canvas>
                     </div>
                     <div class="calibration-actions">
-                        <button id="rimConfirm" class="cta" disabled>Re-run with Rim</button>
+                        <button id="rimConfirm" class="cta" disabled>Re-run with Net Zone</button>
                         <button id="rimDismiss" class="ghost">Dismiss</button>
                     </div>
                 </div>
